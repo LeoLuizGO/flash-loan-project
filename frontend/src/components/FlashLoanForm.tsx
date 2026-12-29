@@ -1,60 +1,41 @@
 import React, { useState } from 'react';
-import { DAI_ADDRESS, WETH_ADDRESS, SLIPPAGE_PRESETS } from '../utils/constants';
+import { DAI_ADDRESS, WETH_ADDRESS, SLIPPAGE_PRESETS, tokenSymbol } from '../utils/constants';
+import { formatTokenAmount } from '../utils/formatters';
+import { FlashLoanFormValues, SignedRequest } from '../types';
 
 interface FlashLoanFormProps {
-  onGenerateSignature: (token: string, amount: string) => Promise<string | null>;
-  onExecuteFlashLoan: (token: string, amount: string, slippage: number, signature?: string) => Promise<boolean>;
-  signature: string;
-  nonce: number;
+  values: FlashLoanFormValues;
+  onChange: (values: FlashLoanFormValues) => void;
+  onSign: () => void;
+  onExecute: () => void;
+  signed: SignedRequest | null;
   isLoading: boolean;
 }
 
 export const FlashLoanForm: React.FC<FlashLoanFormProps> = ({
-  onGenerateSignature,
-  onExecuteFlashLoan,
-  signature,
-  nonce,
+  values,
+  onChange,
+  onSign,
+  onExecute,
+  signed,
   isLoading,
 }) => {
-  const [selectedToken, setSelectedToken] = useState(DAI_ADDRESS);
-  const [amount, setAmount] = useState('');
-  const [slippage, setSlippage] = useState(100); // 1% default
+  const { token, amount, slippageBps } = values;
   const [customSlippage, setCustomSlippage] = useState('');
+  const symbol = tokenSymbol(token);
 
   const handleSlippagePreset = (value: number) => {
-    setSlippage(value);
     setCustomSlippage('');
+    onChange({ ...values, slippageBps: value });
   };
 
   const handleCustomSlippage = (value: string) => {
     setCustomSlippage(value);
     const parsed = parseFloat(value);
     if (!isNaN(parsed) && parsed > 0 && parsed <= 50) {
-      setSlippage(Math.round(parsed * 100)); // Convert % to bps
+      onChange({ ...values, slippageBps: Math.round(parsed * 100) });
     }
   };
-
-  const handleGenerateSignature = async () => {
-    if (!amount || parseFloat(amount) <= 0) {
-      alert('Please enter a valid amount');
-      return;
-    }
-    await onGenerateSignature(selectedToken, amount);
-  };
-
-  const handleExecute = async () => {
-    if (!amount || parseFloat(amount) <= 0) {
-      alert('Please enter a valid amount');
-      return;
-    }
-    if (!signature) {
-      alert('Please generate a signature first');
-      return;
-    }
-    await onExecuteFlashLoan(selectedToken, amount, slippage, signature);
-  };
-
-  const tokenSymbol = selectedToken === DAI_ADDRESS ? 'DAI' : 'WETH';
 
   return (
     <div className="loan-form card">
@@ -64,8 +45,8 @@ export const FlashLoanForm: React.FC<FlashLoanFormProps> = ({
         <label>Token</label>
         <select
           className="token-select"
-          value={selectedToken}
-          onChange={(e) => setSelectedToken(e.target.value)}
+          value={token}
+          onChange={(e) => onChange({ ...values, token: e.target.value })}
           disabled={isLoading}
         >
           <option value={DAI_ADDRESS}>DAI (Stablecoin)</option>
@@ -74,13 +55,13 @@ export const FlashLoanForm: React.FC<FlashLoanFormProps> = ({
       </div>
 
       <div className="form-group">
-        <label>Loan Amount ({tokenSymbol})</label>
+        <label>Loan Amount ({symbol})</label>
         <input
           type="number"
           className="amount-input"
           value={amount}
-          onChange={(e) => setAmount(e.target.value)}
-          placeholder={`e.g., 1000 ${tokenSymbol}`}
+          onChange={(e) => onChange({ ...values, amount: e.target.value })}
+          placeholder={`e.g., 1000 ${symbol}`}
           min="0"
           step="0.01"
           disabled={isLoading}
@@ -94,7 +75,7 @@ export const FlashLoanForm: React.FC<FlashLoanFormProps> = ({
             <button
               key={preset.value}
               type="button"
-              className={`slippage-preset ${slippage === preset.value && !customSlippage ? 'active' : ''}`}
+              className={`slippage-preset ${slippageBps === preset.value && !customSlippage ? 'active' : ''}`}
               onClick={() => handleSlippagePreset(preset.value)}
               disabled={isLoading}
             >
@@ -115,21 +96,7 @@ export const FlashLoanForm: React.FC<FlashLoanFormProps> = ({
           disabled={isLoading}
         />
         <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
-          Current: {(slippage / 100).toFixed(2)}% ({slippage} bps)
-        </div>
-      </div>
-
-      <div className="form-group">
-        <label>Nonce (Replay Protection)</label>
-        <input
-          type="number"
-          className="nonce-input"
-          value={nonce}
-          readOnly
-          disabled
-        />
-        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
-          Auto-incremented for each signature
+          You sign a minimum profit {(slippageBps / 100).toFixed(2)}% below the quote. Less than that reverts.
         </div>
       </div>
 
@@ -137,8 +104,8 @@ export const FlashLoanForm: React.FC<FlashLoanFormProps> = ({
         <button
           type="button"
           className="sign-button"
-          onClick={handleGenerateSignature}
-          disabled={isLoading || !amount}
+          onClick={onSign}
+          disabled={isLoading || !(parseFloat(amount) > 0)}
         >
           {isLoading ? (
             <>
@@ -156,8 +123,8 @@ export const FlashLoanForm: React.FC<FlashLoanFormProps> = ({
         <button
           type="button"
           className="execute-button"
-          onClick={handleExecute}
-          disabled={isLoading || !signature}
+          onClick={onExecute}
+          disabled={isLoading || !signed}
         >
           {isLoading ? (
             <>
@@ -173,11 +140,15 @@ export const FlashLoanForm: React.FC<FlashLoanFormProps> = ({
         </button>
       </div>
 
-      {signature && (
+      {signed && (
         <div className="signature-display">
-          <h4>Generated Signature</h4>
+          <h4>Signed request (EIP-712)</h4>
           <p className="signature-text">
-            {signature.substring(0, 30)}...{signature.substring(signature.length - 30)}
+            Minimum profit: {formatTokenAmount(signed.request.minProfit)} {symbol}
+            <br />
+            Nonce: {signed.request.nonce.toString()}
+            <br />
+            Signature: {signed.signature.slice(0, 22)}...{signed.signature.slice(-20)}
           </p>
         </div>
       )}

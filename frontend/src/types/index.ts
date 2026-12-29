@@ -25,11 +25,22 @@ export interface Transaction {
   timestamp: number;
 }
 
-export interface FlashLoanParams {
+export interface FlashLoanFormValues {
   token: string;
   amount: string;
-  maxSlippageBps: number;
-  nonce: number;
+  slippageBps: number;
+}
+
+export interface FlashLoanRequest {
+  token: string;
+  amount: bigint;
+  minProfit: bigint;
+  nonce: bigint;
+  deadline: bigint;
+}
+
+export interface SignedRequest {
+  request: FlashLoanRequest;
   signature: string;
 }
 
@@ -39,12 +50,4 @@ export interface WalletState {
   signer: ethers.Signer | null;
   chainId: number;
   isConnected: boolean;
-}
-
-export interface ContractAddresses {
-  flashLoan: string;
-  dexA: string;
-  dexB: string;
-  dai: string;
-  weth: string;
 }

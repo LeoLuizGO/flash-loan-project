@@ -1,148 +1,110 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.10;
+pragma solidity ^0.8.24;
 
-import {IERC20} from "@aave/core-v3/contracts/dependencies/openzeppelin/contracts/IERC20.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
-contract DexAMM {
+/**
+ * @title DexAMM
+ * @notice Minimal DAI/WETH constant product (x * y = k) exchange with a 0.3% fee.
+ * @dev Two instances with different reserves give FlashLoanAMM a price gap to trade.
+ *      Reserves are tracked in storage, so tokens sent straight to the contract do not move the price.
+ */
+contract DexAMM is Ownable, ReentrancyGuard {
+    using SafeERC20 for IERC20;
 
-
-
-    //3️⃣ Max trade size (anti-flash-loan)
-    address payable public owner;
-
-    address private immutable daiAddress = 0x6B175474E89094C44Da98b954EedeAC495271d0F;
-    address private immutable wethAddress = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
-
-
-    IERC20 private dai; // worth around 1 USD
-    IERC20 private weth; // worth 1 ETH
-
-    // variables to simulate 0.3% fee like Uniswap
     uint256 private constant FEE_NUMERATOR = 997;
     uint256 private constant FEE_DENOMINATOR = 1000;
 
+    IERC20 public immutable dai;
+    IERC20 public immutable weth;
 
-    // token reservers to calculate price dynamically
     uint256 public daiBalance;
     uint256 public wethBalance;
 
-//    //Balances of the tokens
-//    mapping(address => uint256) public daiBalances;
-//    mapping(address => uint256) public wethBalances;
+    event LiquidityAdded(uint256 daiAmount, uint256 wethAmount);
+    event Swap(address indexed trader, address indexed tokenIn, uint256 amountIn, uint256 amountOut);
 
-    bool private locked;
+    error ZeroAmount();
+    error NoLiquidity();
+    error SlippageTooHigh(uint256 amountOut, uint256 minAmountOut);
 
-    modifier nonReentrant() {
-        require(!locked, "Reentrancy blocked");
-        locked = true;
-        _;
-        locked = false;
+    constructor(address _dai, address _weth) Ownable(msg.sender) {
+        dai = IERC20(_dai);
+        weth = IERC20(_weth);
     }
 
-     modifier onlyOwner() {
-        require(msg.sender == owner, "Only owner");
-        _;
-    }
-
-    constructor() {
-        owner = payable(msg.sender);
-        dai = IERC20(daiAddress);
-        weth = IERC20(wethAddress);
-    }
-
-    // Implementation of Liquidity
-    function addLiquidity(uint256 daiAmount, uint256 wethAmount) external onlyOwner {
-        require(daiAmount > 0 && wethAmount > 0, "Invalid amounts");
-
-        dai.transferFrom(msg.sender, address(this), daiAmount);
-        weth.transferFrom(msg.sender, address(this), wethAmount);
+    function addLiquidity(uint256 daiAmount, uint256 wethAmount) external onlyOwner nonReentrant {
+        if (daiAmount == 0 || wethAmount == 0) revert ZeroAmount();
 
         daiBalance += daiAmount;
         wethBalance += wethAmount;
+
+        dai.safeTransferFrom(msg.sender, address(this), daiAmount);
+        weth.safeTransferFrom(msg.sender, address(this), wethAmount);
+
+        emit LiquidityAdded(daiAmount, wethAmount);
     }
 
-    // Avoid misalignment of variables (why did i put this here?)
-//    function sync() public {
-//        daiBalance = dai.balanceOf(address(this));
-//        wethBalance = weth.balanceOf(address(this));
-//    }
+    /// @notice Swaps DAI for WETH. Reverts if the output is below `minWethOut`.
+    function buyWETH(uint256 daiIn, uint256 minWethOut) external nonReentrant returns (uint256 wethOut) {
+        wethOut = quoteBuyWETH(daiIn);
+        if (wethOut < minWethOut) revert SlippageTooHigh(wethOut, minWethOut);
 
-
-    //Buy WETH using DAI
-    function buyWETH(uint256 daiIn, uint256 minWethOut) public nonReentrant returns (uint256 wethOut) {
-        require(daiIn > 0, "No dai was given");
-
-        //Already deduct the fee
-        uint256 daiInWithFee = (daiIn * FEE_NUMERATOR) / FEE_DENOMINATOR;
-
-        // Calculate price dynamically
-        wethOut = (wethBalance * daiInWithFee) / (daiBalance + daiInWithFee);
-
-
-        require(wethOut >= minWethOut, "Slippage too high");
-        require(wethOut <= wethBalance, "Dex does not have enough weth");
-
-
-        // Update the balances
         daiBalance += daiIn;
         wethBalance -= wethOut;
 
-        dai.transferFrom(msg.sender, address(this), daiIn);
-        weth.transfer(msg.sender, wethOut);
+        dai.safeTransferFrom(msg.sender, address(this), daiIn);
+        weth.safeTransfer(msg.sender, wethOut);
 
-        return wethOut;
+        emit Swap(msg.sender, address(dai), daiIn, wethOut);
     }
 
-    // Sell WETH for DAI
-    function sellWETH(uint256 wethIn, uint256 minDaiOut) public nonReentrant returns (uint256 daiOut) {
-        require(wethIn > 0, "No weth was given");
+    /// @notice Swaps WETH for DAI. Reverts if the output is below `minDaiOut`.
+    function sellWETH(uint256 wethIn, uint256 minDaiOut) external nonReentrant returns (uint256 daiOut) {
+        daiOut = quoteSellWETH(wethIn);
+        if (daiOut < minDaiOut) revert SlippageTooHigh(daiOut, minDaiOut);
 
-        // Already deduct the fee
-        uint256 wethInWithFee = (wethIn * FEE_NUMERATOR) / FEE_DENOMINATOR;
-
-         daiOut = (daiBalance * wethInWithFee) / (wethBalance + wethInWithFee);
-
-        require(daiOut >= minDaiOut, "Slippage too high");
-        require(daiOut <= daiBalance, "Dex does not have enought dai");
-
-        // Update balances
         wethBalance += wethIn;
         daiBalance -= daiOut;
 
+        weth.safeTransferFrom(msg.sender, address(this), wethIn);
+        dai.safeTransfer(msg.sender, daiOut);
 
-        weth.transferFrom(msg.sender, address(this), wethIn);
-        dai.transfer(msg.sender, daiOut);
-
-        return daiOut;
+        emit Swap(msg.sender, address(weth), wethIn, daiOut);
     }
 
-
-    // Aliases
-    function buyDAI(uint256 wethIn, uint256 minDaiOut) external returns (uint256) {
-        return sellWETH(wethIn, minDaiOut);
+    /// @notice WETH received for `daiIn` at the current reserves, fee included.
+    function quoteBuyWETH(uint256 daiIn) public view returns (uint256) {
+        return _amountOut(daiIn, daiBalance, wethBalance);
     }
 
-    function sellDAI(uint256 daiIn, uint256  minWethOut) external returns (uint256) {
-        return buyWETH(daiIn, minWethOut);
+    /// @notice DAI received for `wethIn` at the current reserves, fee included.
+    function quoteSellWETH(uint256 wethIn) public view returns (uint256) {
+        return _amountOut(wethIn, wethBalance, daiBalance);
     }
 
-
-    // how much WETH for 1 DAI scaled by 1e18
+    /// @notice Spot price: WETH per 1 DAI, scaled by 1e18. A higher price means cheaper WETH.
     function getPrice() external view returns (uint256) {
-        require(daiBalance > 0, "No liquidity");
+        if (daiBalance == 0) revert NoLiquidity();
         return (wethBalance * 1e18) / daiBalance;
     }
 
-
-    // Gets the dexs dai balance
     function getDAIBalance() external view returns (uint256) {
         return daiBalance;
     }
 
-    // Gets the dexs WETH balance
     function getWETHBalance() external view returns (uint256) {
         return wethBalance;
     }
 
+    function _amountOut(uint256 amountIn, uint256 reserveIn, uint256 reserveOut) private pure returns (uint256) {
+        if (amountIn == 0) revert ZeroAmount();
+        if (reserveIn == 0 || reserveOut == 0) revert NoLiquidity();
 
+        uint256 amountInWithFee = (amountIn * FEE_NUMERATOR) / FEE_DENOMINATOR;
+        return (reserveOut * amountInWithFee) / (reserveIn + amountInWithFee);
+    }
 }

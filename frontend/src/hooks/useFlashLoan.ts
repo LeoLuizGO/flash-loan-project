@@ -1,208 +1,135 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback } from 'react';
 import { ethers } from 'ethers';
-import { Transaction } from '../types';
-import { FLASH_LOAN_ADDRESS } from '../utils/constants';
+import { SignedRequest, Transaction } from '../types';
+import { FLASH_LOAN_ADDRESS, REQUEST_TTL_SECONDS } from '../utils/constants';
+import { applySlippage } from '../utils/amm';
+import { describeError } from '../utils/errors';
 
-export function useFlashLoan(
-  flashLoanContract: ethers.Contract | null,
-  signer: ethers.Signer | null,
-  account: string
-) {
-  // Use timestamp-based nonce to avoid conflicts with previously used nonces
-  const [nonce, setNonce] = useState(() => Math.floor(Date.now() / 1000));
-  const [signature, setSignature] = useState('');
+const REQUEST_TYPES = {
+  FlashLoanRequest: [
+    { name: 'token', type: 'address' },
+    { name: 'amount', type: 'uint256' },
+    { name: 'minProfit', type: 'uint256' },
+    { name: 'nonce', type: 'uint256' },
+    { name: 'deadline', type: 'uint256' },
+  ],
+};
+
+export function useFlashLoan(flashLoanContract: ethers.Contract | null, signer: ethers.Signer | null) {
+  const [signed, setSigned] = useState<SignedRequest | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
   const [transactions, setTransactions] = useState<Transaction[]>([]);
 
-  // Use ref to track the nonce used in the last signature
-  const signedNonceRef = useRef(0);
-
-  const generateSignature = useCallback(
-    async (token: string, amount: string): Promise<string | null> => {
-      if (!signer || !account) {
+  /** Quotes the arbitrage on-chain and signs it with a minimum profit (EIP-712). */
+  const signRequest = useCallback(
+    async (token: string, amount: string, slippageBps: number): Promise<boolean> => {
+      if (!flashLoanContract || !signer?.provider) {
         setError('Wallet not connected');
-        return null;
+        return false;
       }
-
       setIsLoading(true);
       setError('');
+      setSigned(null);
 
       try {
-        const currentNonce = nonce;
-        signedNonceRef.current = currentNonce;
-
         const amountWei = ethers.parseEther(amount);
-
-        // Create message hash matching contract's format
-        const messageHash = ethers.solidityPackedKeccak256(
-          ['address', 'uint256', 'uint256', 'address'],
-          [token, amountWei, currentNonce, FLASH_LOAN_ADDRESS]
-        );
-
-        // Sign with personal_sign (adds Ethereum prefix) with timeout
-        const signaturePromise = signer.signMessage(ethers.getBytes(messageHash));
-        const timeoutPromise = new Promise<never>((_, reject) => 
-          setTimeout(() => reject(new Error('Signature request timed out after 60 seconds. Please check MetaMask.')), 60000)
-        );
-
-        const sig = await Promise.race([signaturePromise, timeoutPromise]);
-
-        setSignature(sig);
-        setNonce(currentNonce + 1);
-        return sig;
-      } catch (err: any) {
-        console.error('Error generating signature:', err);
-        
-        // Handle specific MetaMask errors
-        if (err.code === 4001 || err.message?.includes('User rejected')) {
-          setError('Signature request rejected by user');
-        } else if (err.message?.includes('timeout')) {
-          setError('Signature request timed out - check if MetaMask popup is open');
-        } else if (err.code === -32002) {
-          setError('MetaMask already has a pending request - please check MetaMask window');
-        } else {
-          setError(err.message || 'Failed to generate signature');
+        const [amountOut, debt]: [bigint, bigint] = await flashLoanContract.previewArbitrage(token, amountWei);
+        const expectedProfit = amountOut - debt;
+        if (expectedProfit <= BigInt(0)) {
+          setError('No profitable arbitrage for this amount at the current prices.');
+          return false;
         }
-        return null;
+
+        const { chainId } = await signer.provider.getNetwork();
+        const block = await signer.provider.getBlock('latest');
+        const request = {
+          token,
+          amount: amountWei,
+          minProfit: applySlippage(expectedProfit, slippageBps),
+          nonce: BigInt(ethers.hexlify(ethers.randomBytes(8))),
+          deadline: BigInt((block?.timestamp ?? Math.floor(Date.now() / 1000)) + REQUEST_TTL_SECONDS),
+        };
+        const signature = await signer.signTypedData(
+          { name: 'FlashLoanAMM', version: '1', chainId, verifyingContract: FLASH_LOAN_ADDRESS },
+          REQUEST_TYPES,
+          request
+        );
+        setSigned({ request, signature });
+        return true;
+      } catch (err) {
+        console.error('Error signing request:', err);
+        setError(describeError(err, flashLoanContract));
+        return false;
       } finally {
         setIsLoading(false);
       }
     },
-    [signer, account, nonce]
+    [flashLoanContract, signer]
   );
 
-  const executeFlashLoan = useCallback(
-    async (
-      token: string,
-      amount: string,
-      maxSlippageBps: number,
-      sig?: string
-    ): Promise<boolean> => {
-      if (!flashLoanContract || !signer) {
-        setError('Contract not initialized');
-        return false;
-      }
+  const executeFlashLoan = useCallback(async (): Promise<boolean> => {
+    if (!flashLoanContract || !signed) {
+      setError('Generate a signature first');
+      return false;
+    }
+    setIsLoading(true);
+    setError('');
 
-      const signatureToUse = sig || signature;
-      if (!signatureToUse) {
-        setError('No signature available');
-        return false;
-      }
+    const { request, signature } = signed;
+    const id = Date.now();
+    const update = (changes: Partial<Transaction>) =>
+      setTransactions((prev) => prev.map((t) => (t.timestamp === id ? { ...t, ...changes } : t)));
 
-      if (signedNonceRef.current === 0) {
-        setError('Please generate a signature first');
-        return false;
-      }
-
-      setIsLoading(true);
-      setError('');
-
-      const txRecord: Transaction = {
+    setTransactions((prev) => [
+      {
         hash: '',
         type: 'flash_loan',
-        token,
-        amount,
+        token: request.token,
+        amount: ethers.formatEther(request.amount),
         status: 'pending',
-        timestamp: Date.now(),
-      };
+        timestamp: id,
+      },
+      ...prev,
+    ]);
 
-      try {
-        const amountWei = ethers.parseEther(amount);
+    try {
+      const tx = await flashLoanContract.requestFlashLoan(request, signature);
+      update({ hash: tx.hash });
+      const receipt = await tx.wait();
 
-        // Add transaction to history as pending
-        setTransactions((prev) => [txRecord, ...prev]);
+      const event = receipt.logs
+        .map((log: ethers.Log) => flashLoanContract.interface.parseLog(log))
+        .find((parsed: ethers.LogDescription | null) => parsed?.name === 'FlashLoanExecuted');
+      update({ status: 'success', profit: ethers.formatEther(event?.args.profit ?? 0) });
+      return true;
+    } catch (err) {
+      console.error('Error executing flash loan:', err);
+      update({ status: 'failed' });
+      setError(describeError(err, flashLoanContract));
+      return false;
+    } finally {
+      setSigned(null);
+      setIsLoading(false);
+    }
+  }, [flashLoanContract, signed]);
 
-        // Use the nonce that was used when signing
-        const tx = await flashLoanContract.requestFlashLoan(
-          token,
-          amountWei,
-          maxSlippageBps,
-          signedNonceRef.current,
-          signatureToUse
-        );
-
-        txRecord.hash = tx.hash;
-        setTransactions((prev) =>
-          prev.map((t) => (t.timestamp === txRecord.timestamp ? { ...t, hash: tx.hash } : t))
-        );
-
-        const receipt = await tx.wait();
-
-        // Parse events to get profit info
-        let profit = '0';
-        for (const log of receipt.logs) {
-          try {
-            const parsed = flashLoanContract.interface.parseLog({
-              topics: log.topics as string[],
-              data: log.data,
-            });
-            if (parsed?.name === 'FlashLoanExecuted') {
-              profit = ethers.formatEther(parsed.args.profit);
-            }
-          } catch {
-            // Skip logs that don't match our ABI
-          }
-        }
-
-        // Update transaction status
-        setTransactions((prev) =>
-          prev.map((t) =>
-            t.hash === tx.hash ? { ...t, status: 'success', profit } : t
-          )
-        );
-
-        // Clear signature after successful execution
-        setSignature('');
-
-        return true;
-      } catch (err: any) {
-        console.error('Error executing flash loan:', err);
-
-        // Update transaction status to failed
-        setTransactions((prev) =>
-          prev.map((t) =>
-            t.timestamp === txRecord.timestamp ? { ...t, status: 'failed' } : t
-          )
-        );
-
-        // Parse revert reason
-        let errorMessage = err.message || 'Transaction failed';
-        if (err.reason) {
-          errorMessage = err.reason;
-        } else if (err.data?.message) {
-          errorMessage = err.data.message;
-        }
-
-        setError(errorMessage);
-        return false;
-      } finally {
-        setIsLoading(false);
-      }
-    },
-    [flashLoanContract, signer, signature]
-  );
-
-  const clearError = useCallback(() => {
-    setError('');
-  }, []);
-
+  const clearSignature = useCallback(() => setSigned(null), []);
+  const clearError = useCallback(() => setError(''), []);
   const resetData = useCallback(() => {
-    setNonce(Math.floor(Date.now() / 1000));
-    setSignature('');
+    setSigned(null);
     setError('');
     setTransactions([]);
-    signedNonceRef.current = 0;
   }, []);
 
   return {
-    nonce,
-    signature,
+    signed,
     isLoading,
     error,
     transactions,
-    generateSignature,
+    signRequest,
     executeFlashLoan,
+    clearSignature,
     clearError,
     resetData,
   };

@@ -1,209 +1,112 @@
-# Flash Loan AMM Project
+# Flash Loan AMM
 
-Flash Loan project with automated market maker (AMM) arbitrage, built with Hardhat and integrated with Aave V3 protocol. This project demonstrates the implementation of flash loans on Ethereum, enabling instant uncollateralized loans for arbitrage opportunities between DEXs.
+[![CI](https://github.com/LeoLuizGO/flash-loan-project/actions/workflows/ci.yml/badge.svg)](https://github.com/LeoLuizGO/flash-loan-project/actions/workflows/ci.yml)
 
-## About the Project
+A smart contract that borrows DAI or WETH from Aave V3 with no collateral, trades a price gap between two exchanges and repays the loan, all in one transaction. If the trade earns less than the minimum profit someone signed for, everything reverts.
 
-This project implements a Flash Loan smart contract with the following technologies:
+Built with Solidity, Hardhat, OpenZeppelin, React and ethers. It is a course project and has not been audited: don't use it with real funds.
 
-- **Hardhat** - Ethereum development framework
-- **Aave V3** - DeFi protocol for flash loans
-- **Solidity** - Smart contract programming language
-- **TypeScript** - For tests and scripts
-- **Ethers.js** - Library for Ethereum interaction
-- **React** - Frontend interface for executing flash loans
+![The app after signing a request to borrow 10,000 DAI](docs/app.png)
 
-The `FlashLoanAMM.sol` contract extends `FlashLoanSimpleReceiverBase` from Aave and implements the necessary logic to execute flash loan operations with arbitrage between two AMM DEXs.
+## Try it
 
-## Quick Start Guide
-
-### Prerequisites
-
-Before starting, make sure you have:
-
-- **Node.js** v18+ ([Download](https://nodejs.org/))
-- **MetaMask** browser extension
-- Free **Alchemy account** ([Sign up](https://www.alchemy.com/))
-
-### Step 1: Clone and Configure
+You need Node.js 22. No wallet, API key or `.env` file is required.
 
 ```bash
-cd Desktop
 git clone https://github.com/LeoLuizGO/flash-loan-project.git
 cd flash-loan-project
-
-# Create .env file with your Alchemy key
-# Windows: notepad .env
-# Mac/Linux: nano .env
+npm ci
+npm run demo
 ```
 
-Add to `.env` file (replace with your key):
-```bash
-MAINNET_RPC_URL=https://eth-mainnet.g.alchemy.com/v2/YOUR_KEY_HERE
+```
+Mode: local mocks
+
+1 WETH costs 2,419.34 DAI on DEX A
+1 WETH costs 2,000 DAI on DEX B
+
+Borrow 10,000 DAI, expected profit 1,773.0542 DAI
+Executed in one transaction, 243,868 gas
+Profit withdrawn by the owner: 1,773.0542 DAI
 ```
 
-### Step 2: Install Dependencies
+The demo opens this price gap on purpose, on pools it deploys itself. It shows the mechanism, not a strategy that makes money on mainnet.
 
-```bash
-npm install
-cd frontend
-npm install
-cd ..
+## How it works
+
+```mermaid
+sequenceDiagram
+    actor S as Authorized signer
+    participant F as FlashLoanAMM
+    participant A as Aave V3 Pool
+    participant X as DEX with cheap WETH
+    participant Y as DEX with expensive WETH
+
+    S->>F: previewArbitrage(DAI, 10,000)
+    S->>S: sign token, amount, minProfit, nonce, deadline
+    S->>F: requestFlashLoan(request, signature)
+    F->>F: check signer, nonce and deadline
+    F->>A: flashLoanSimple
+    A->>F: 10,000 DAI + executeOperation
+    F->>X: buy WETH
+    F->>Y: sell WETH
+    F->>F: revert if profit < minProfit
+    A->>F: collect 10,005 DAI
 ```
 
-### Step 3: Compile Contracts
+| Contract | What it does |
+|---|---|
+| [`FlashLoanAMM.sol`](contracts/FlashLoanAMM.sol) | Checks the signed request, takes the loan, runs both swaps and keeps the profit until the owner withdraws it |
+| [`DexAMM.sol`](contracts/DexAMM.sol) | DAI/WETH exchange with `x * y = k` pricing and a 0.3% fee. Two of them create the price gap |
+| [`mocks/`](contracts/mocks) | DAI, WETH and Aave stand-ins for tests and the local demo |
 
-```bash
-npx hardhat compile
-```
+## Security
 
-### Step 4: Open 3 Terminals
+The first version of this contract, [handed in for the course](https://github.com/LeoLuizGO/flash-loan-project/blob/7ba57d6/contracts/flashloanAMM.sol), required a signature but could be used without one. These are the problems found in a later review. The first three were reproduced against the original code on a mainnet fork, and each now has a [regression test](test/unit/FlashLoanAMM.test.js).
 
-**Terminal 1** (keep running):
-```bash
-npx hardhat node
-```
+| Problem | Effect | Fix |
+|---|---|---|
+| `executeOperation` did not check `initiator` | Anyone could call Aave directly, name this contract as the receiver and run a loan with no signature | Only loans started by the contract itself are accepted |
+| `executeOperation` did not check `msg.sender` | Anyone could call it and trade the profit stored in the contract | Only the Aave pool can call it |
+| The slippage limit was computed inside the transaction, from the same reserves the swap used | It could never fail, not even at 0% after the price moved | A minimum profit, quoted before signing, checked over the whole route |
+| The slippage value was not part of the signature | Whoever submitted the request could choose it | EIP-712 signature over every field, tied to the chain and the contract |
+| Signatures never expired and signers could not be removed | An old signature stayed usable forever | Deadline, per-signer nonces and `removeSigner` |
+| Any signer could withdraw the profit | The report says only the owner can | `withdraw` is owner only |
 
-**Terminal 2** (run once):
-```bash
-npx hardhat run scripts/full-setup.js --network localhost
-```
+What it still trusts: the owner, who can withdraw everything, and the two DEX addresses set at deployment. A signed request is visible in the mempool, so someone can still trade ahead of it. They can only push the profit down to the signed minimum before the loan reverts.
 
-**Terminal 3** (keep running):
-```bash
-cd frontend
-npm start
-```
-
-### Step 5: Configure MetaMask
-
-#### A) Add Network:
-1. Open MetaMask
-2. Click network selector (top)
-3. "Add Network" > "Add network manually"
-4. Fill in:
-   - **Network Name**: Hardhat Local
-   - **RPC URL**: http://127.0.0.1:8545
-   - **Chain ID**: 31337
-   - **Currency**: ETH
-
-#### B) Import Test Account:
-1. MetaMask > Account icon > "Import Account"
-2. Paste this private key:
-   ```
-   0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
-   ```
-3. Click Import
-
-### Step 6: Use the System
-
-1. Open http://localhost:3000
-2. Click "Connect MetaMask"
-3. Enter amount (e.g., 10000)
-4. Click "Generate Signature" (sign in MetaMask)
-5. Click "Execute Flash Loan" (confirm in MetaMask)
-6. See your profit!
-
-## Testing
-
-Run all tests:
-```bash
-npx hardhat test
-```
-
-Run specific tests:
-```bash
-
-npx hardhat test
-
-# Test flash loan via terminal
-npx hardhat run scripts/test-flashloan.js --network localhost
-```
-
-## Project Structure
-
-```
-flash-loan-project/
-├── contracts/              # Solidity smart contracts
-│   ├── flashloanAMM.sol   # Main Flash Loan contract
-│   ├── DexAMM.sol         # AMM DEX implementation
-│   └── Dex.sol            # Alternative DEX
-├── frontend/              # React frontend application
-│   ├── src/
-│   │   ├── components/    # UI components
-│   │   ├── hooks/         # Custom React hooks
-│   │   └── utils/         # Utility functions
-├── test/                  # Project tests
-├── scripts/               # Deployment and utility scripts
-│   ├── full-setup.js      # Complete setup script
-│   ├── create-arbitrage.js # Create arbitrage opportunity
-│   └── withdraw.js        # Withdraw accumulated profits
-├── ignition/              # Ignition deployment modules
-└── hardhat.config.js      # Hardhat configuration
-```
-
-## Useful Commands
+## Tests
 
 ```bash
-# Compile contracts
-npx hardhat compile
-
-# Run tests
-npx hardhat test
-
-# Clean cache and artifacts
-npx hardhat clean
-
-# Run local node
-npx hardhat node
-
-# Deploy contracts
-npx hardhat run scripts/full-setup.js --network localhost
-
-# Create arbitrage opportunity
-npx hardhat run scripts/create-arbitrage.js --network localhost
-
-# Check accumulated profits
-npx hardhat run scripts/withdraw.js --network localhost
-
-# Add authorized signer
-npx hardhat run scripts/add-signer.js --network localhost
+npm test            # 28 tests on mocks, no key needed
+npm run coverage
+npm run test:fork   # 3 tests against the real Aave V3, DAI and WETH
 ```
 
-## Troubleshooting
+The fork commands need an Ethereum archive RPC, such as a free [Alchemy](https://www.alchemy.com/) key. Copy `.env.example` to `.env` and fill in `MAINNET_RPC_URL`.
 
-### Error: "Arbitrage not profitable"
+## Run the web app
+
+You need the MetaMask extension and three terminals.
+
 ```bash
-npx hardhat run scripts/create-arbitrage.js --network localhost
+npm run node                                # 1. local blockchain (or npm run node:fork)
+npm run setup                               # 2. deploy, open a price gap, configure the frontend
+cd frontend && npm ci && npm start          # 3. http://localhost:3000
 ```
 
-### Error: "Internal JSON-RPC error"
-- Reload page (F5)
-- Generate new signature
-- Run create-arbitrage.js
+In MetaMask, add a network with RPC URL `http://127.0.0.1:8545` and chain ID `31337`. Then import the first account that `npm run node` prints: it owns the contracts. Those keys are public, so never send real funds to them.
 
-### Error: "Nonce too high" in MetaMask
-- MetaMask > Settings > Advanced > Clear activity tab data
+Enter an amount, click **Generate Signature**, then **Execute Flash Loan**. Each trade narrows the price gap; `npm run gap` opens it again.
 
-### Error: Contracts not found
-- Check if Terminal 1 is running
-- Run full-setup.js again
+| Problem | Solution |
+|---|---|
+| "Contracts not found on this network" | Run `npm run setup` again and restart the frontend. The node forgets everything when it stops |
+| MetaMask reports a wrong nonce | Settings > Advanced > Clear activity tab data |
+| "No profitable arbitrage" | Run `npm run gap`, or try a smaller amount |
 
-## Additional Resources
+## Authors
 
-- [Hardhat Documentation](https://hardhat.org/docs)
-- [Aave V3 Docs](https://docs.aave.com/developers/)
-- [Solidity Documentation](https://docs.soliditylang.org/)
-- [Ethers.js Documentation](https://docs.ethers.org/)
+Made for the Blockchain course at INSA Lyon by Ana Luisa Girio Berlingieri, Pedro Cecchini Said and Leonardo Luiz Gambalonga Alves de Oliveira. The [project report](docs/report.pdf) describes the first version, before the changes listed under Security.
 
-## Important Notes
-
-- This project is for educational purposes
-- Always test on testnets before using on mainnet
-- Never share your private keys
-- Flash loans must be repaid within the same transaction
-- Arbitrage opportunities depend on price differences between DEXs
-
-## 📄 License
-
-MIT
+[MIT License](LICENSE)
