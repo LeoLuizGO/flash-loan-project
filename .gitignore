@@ -1,25 +1,20 @@
-# Node modules
-/node_modules
+node_modules/
 
-# Compilation output
-/dist
-
-# pnpm deploy output
-/bundle
-
-# Hardhat Build Artifacts
+# Hardhat
 /artifacts
-
-# Hardhat compilation (v2) support directory
 /cache
-
-# Typechain output
-/types
-
-# Hardhat coverage reports
+/edr-cache
 /coverage
+/coverage.json
+
+# Written by scripts/setup.js
+/deployment.json
+/frontend/.env.local
+
+# Frontend build
+/frontend/build
+
+# Secrets
 .env
 
-# Local node files
-/frontend/node_modules/.cache
-/frontend/node_modules/.cache/default-development
+.DS_Store
