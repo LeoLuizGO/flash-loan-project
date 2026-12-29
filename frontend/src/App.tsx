@@ -23,6 +23,7 @@ import {
 // Utils
 import { formatAddress } from './utils/formatters';
 import { DAI_ADDRESS } from './utils/constants';
+import { FlashLoanFormValues } from './types';
 
 function App() {
   // Wallet connection
@@ -50,70 +51,46 @@ function App() {
 
   // Flash loan operations
   const {
-    nonce,
-    signature,
+    signed,
     isLoading: isLoadingFlashLoan,
     error: flashLoanError,
     transactions,
-    generateSignature,
+    signRequest,
     executeFlashLoan,
+    clearSignature,
     clearError,
     resetData,
-  } = useFlashLoan(flashLoanContract, signer, account);
+  } = useFlashLoan(flashLoanContract, signer);
 
-  // Local state for form
-  const [selectedToken, setSelectedToken] = useState(DAI_ADDRESS);
-  const [amount, setAmount] = useState('');
-  const [slippage, setSlippage] = useState(100);
+  const [form, setForm] = useState<FlashLoanFormValues>({ token: DAI_ADDRESS, amount: '', slippageBps: 100 });
   const [statusMessage, setStatusMessage] = useState('');
   const [statusType, setStatusType] = useState<'success' | 'error' | 'info'>('info');
 
-  // Handle signature generation
-  const handleGenerateSignature = useCallback(
-    async (token: string, amt: string) => {
-      setSelectedToken(token);
-      setAmount(amt);
-      setStatusMessage('Generating signature...');
-      setStatusType('info');
-
-      const sig = await generateSignature(token, amt);
-
-      if (sig) {
-        setStatusMessage('Signature generated successfully!');
-        setStatusType('success');
-      } else {
-        setStatusMessage(flashLoanError || 'Failed to generate signature - check MetaMask');
-        setStatusType('error');
-      }
-
-      return sig;
+  // The signature covers every field, so editing the form discards it
+  const handleFormChange = useCallback(
+    (values: FlashLoanFormValues) => {
+      setForm(values);
+      clearSignature();
     },
-    [generateSignature, flashLoanError]
+    [clearSignature]
   );
 
-  // Handle flash loan execution
-  const handleExecuteFlashLoan = useCallback(
-    async (token: string, amt: string, slippageBps: number, sig?: string) => {
-      setSelectedToken(token);
-      setAmount(amt);
-      setSlippage(slippageBps);
-      setStatusMessage('Executing flash loan...');
-      setStatusType('info');
+  const handleSign = useCallback(async () => {
+    setStatusMessage('Waiting for the signature in MetaMask...');
+    setStatusType('info');
+    const ok = await signRequest(form.token, form.amount, form.slippageBps);
+    setStatusMessage(ok ? 'Request signed. It is valid for 10 minutes.' : '');
+    setStatusType('success');
+  }, [signRequest, form]);
 
-      const success = await executeFlashLoan(token, amt, slippageBps, sig);
-
-      if (success) {
-        setStatusMessage('Flash loan executed successfully!');
-        setStatusType('success');
-      } else {
-        setStatusMessage(flashLoanError || 'Flash loan failed');
-        setStatusType('error');
-      }
-
-      return success;
-    },
-    [executeFlashLoan, flashLoanError]
-  );
+  const handleExecute = useCallback(async () => {
+    setStatusMessage('Executing flash loan...');
+    setStatusType('info');
+    const ok = await executeFlashLoan();
+    setStatusMessage(ok ? 'Flash loan executed.' : '');
+    setStatusType('success');
+    refreshAMMInfo();
+  }, [executeFlashLoan, refreshAMMInfo]);
 
   // Clear status message
   const handleClearStatus = useCallback(() => {
@@ -125,7 +102,7 @@ function App() {
   const handleDisconnect = useCallback(() => {
     resetData();
     setStatusMessage('');
-    setAmount('');
+    setForm((prev) => ({ ...prev, amount: '' }));
     disconnect();
   }, [resetData, disconnect]);
 
@@ -219,20 +196,16 @@ function App() {
 
             {/* Flash Loan Form */}
             <FlashLoanForm
-              onGenerateSignature={handleGenerateSignature}
-              onExecuteFlashLoan={handleExecuteFlashLoan}
-              signature={signature}
-              nonce={nonce}
+              values={form}
+              onChange={handleFormChange}
+              onSign={handleSign}
+              onExecute={handleExecute}
+              signed={signed}
               isLoading={isLoadingFlashLoan}
             />
 
             {/* Profit Calculator */}
-            <ProfitCalculator
-              ammInfo={ammInfo}
-              selectedToken={selectedToken}
-              amount={amount}
-              slippageBps={slippage}
-            />
+            <ProfitCalculator ammInfo={ammInfo} values={form} />
 
             {/* Token Swap */}
             <TokenSwap

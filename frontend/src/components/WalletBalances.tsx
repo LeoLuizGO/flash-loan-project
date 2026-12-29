@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { ethers } from 'ethers';
 import { DAI_ADDRESS, WETH_ADDRESS } from '../utils/constants';
 
@@ -13,7 +13,7 @@ export function WalletBalances({ account, provider }: WalletBalancesProps) {
   const [ethBalance, setEthBalance] = useState<string>('0');
   const [isLoading, setIsLoading] = useState(false);
 
-  const fetchBalances = async () => {
+  const fetchBalances = useCallback(async () => {
     if (!provider || !account) return;
 
     setIsLoading(true);
@@ -44,13 +44,13 @@ export function WalletBalances({ account, provider }: WalletBalancesProps) {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [account, provider]);
 
   useEffect(() => {
     fetchBalances();
     const interval = setInterval(fetchBalances, 10000); // Refresh every 10 seconds
     return () => clearInterval(interval);
-  }, [account, provider]);
+  }, [fetchBalances]);
 
   return (
     <div className="wallet-balances">
@@ -107,7 +107,7 @@ export function WalletBalances({ account, provider }: WalletBalancesProps) {
 
       <div className="balance-note">
         <strong>Note:</strong> These balances are read directly from the blockchain. 
-        MetaMask may not display them because you're on a forked network.
+        MetaMask may not list these tokens on a local network.
       </div>
     </div>
   );

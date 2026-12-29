@@ -1,7 +1,7 @@
 import React from 'react';
 import { Transaction } from '../types';
-import { formatHash, formatTimestamp } from '../utils/formatters';
-import { TOKENS } from '../utils/constants';
+import { formatHash, formatTimestamp, formatTokenAmount, parseTokenAmount } from '../utils/formatters';
+import { tokenSymbol } from '../utils/constants';
 
 interface TransactionHistoryProps {
   transactions: Transaction[];
@@ -41,10 +41,7 @@ interface TransactionItemProps {
 }
 
 const TransactionItem: React.FC<TransactionItemProps> = ({ transaction }) => {
-  const tokenInfo = TOKENS[transaction.token as keyof typeof TOKENS] || {
-    symbol: 'TOKEN',
-    name: 'Unknown Token',
-  };
+  const symbol = tokenSymbol(transaction.token);
 
   const statusIcons = {
     pending: '&#x23F3;', // Hourglass
@@ -82,14 +79,14 @@ const TransactionItem: React.FC<TransactionItemProps> = ({ transaction }) => {
 
       <div className="tx-amount">
         <div className="tx-token-amount">
-          {transaction.amount} {tokenInfo.symbol}
+          {formatTokenAmount(parseTokenAmount(transaction.amount))} {symbol}
         </div>
       </div>
 
       {transaction.profit && (
         <div className={`tx-profit ${parseFloat(transaction.profit) >= 0 ? 'positive' : 'negative'}`}>
           {parseFloat(transaction.profit) >= 0 ? '+' : ''}
-          {transaction.profit} {tokenInfo.symbol}
+          {formatTokenAmount(parseTokenAmount(transaction.profit))} {symbol}
         </div>
       )}
     </div>

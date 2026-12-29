@@ -1,5 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { ethers } from 'ethers';
+import { formatAddress } from '../utils/formatters';
+import { describeError } from '../utils/errors';
 
 interface SignerManagerProps {
   flashLoanContract: ethers.Contract | null;
@@ -13,11 +15,7 @@ export function SignerManager({ flashLoanContract, currentAccount }: SignerManag
   const [isLoading, setIsLoading] = useState(false);
   const [message, setMessage] = useState('');
 
-  useEffect(() => {
-    checkStatus();
-  }, [flashLoanContract, currentAccount]);
-
-  const checkStatus = async () => {
+  const checkStatus = useCallback(async () => {
     if (!flashLoanContract || !currentAccount) return;
 
     try {
@@ -29,58 +27,30 @@ export function SignerManager({ flashLoanContract, currentAccount }: SignerManag
     } catch (error) {
       console.error('Error checking status:', error);
     }
-  };
+  }, [flashLoanContract, currentAccount]);
 
-  const handleAddSigner = async () => {
-    if (!flashLoanContract || !newSignerAddress) return;
+  useEffect(() => {
+    checkStatus();
+  }, [checkStatus]);
 
-    // Validate address
-    if (!ethers.isAddress(newSignerAddress)) {
+  const updateSigner = async (method: 'addSigner' | 'removeSigner', address: string) => {
+    if (!flashLoanContract) return;
+    if (!ethers.isAddress(address)) {
       setMessage('Invalid Ethereum address');
       return;
     }
 
     setIsLoading(true);
-    setMessage('');
-
+    setMessage('Transaction pending...');
     try {
-      const tx = await flashLoanContract.addSigner(newSignerAddress);
-      setMessage('Transaction pending...');
-      
+      const tx = await flashLoanContract[method](address);
       await tx.wait();
-      
-      setMessage(`Successfully added ${newSignerAddress.slice(0, 6)}...${newSignerAddress.slice(-4)} as authorized signer!`);
+      setMessage(`${formatAddress(address)} ${method === 'addSigner' ? 'can now sign' : 'can no longer sign'} requests.`);
       setNewSignerAddress('');
-      
-      // Refresh status if adding self
-      if (newSignerAddress.toLowerCase() === currentAccount.toLowerCase()) {
-        await checkStatus();
-      }
-    } catch (error: any) {
-      console.error('Error adding signer:', error);
-      setMessage(`Error: ${error.reason || error.message || 'Transaction failed'}`);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleAddSelf = async () => {
-    if (!flashLoanContract || !currentAccount) return;
-
-    setIsLoading(true);
-    setMessage('');
-
-    try {
-      const tx = await flashLoanContract.addSigner(currentAccount);
-      setMessage('Transaction pending...');
-      
-      await tx.wait();
-      
-      setMessage('Successfully authorized your account!');
       await checkStatus();
-    } catch (error: any) {
-      console.error('Error adding self:', error);
-      setMessage(`Error: ${error.reason || error.message || 'Transaction failed'}`);
+    } catch (error) {
+      console.error('Error updating signer:', error);
+      setMessage(`Error: ${describeError(error, flashLoanContract)}`);
     } finally {
       setIsLoading(false);
     }
@@ -96,13 +66,13 @@ export function SignerManager({ flashLoanContract, currentAccount }: SignerManag
           <span className="badge badge-warning">⚠ Not Authorized</span>
         )}
         {isOwner && (
-          <span className="badge badge-owner"> Contract Owner</span>
+          <span className="badge badge-owner">Contract Owner</span>
         )}
       </div>
 
       {!isAuthorized && !isOwner && (
         <div className="auth-warning">
-          <p>Your account is not authorized to execute flash loans.</p>
+          <p>This account is not authorized to sign flash loan requests.</p>
           <p>Ask the contract owner to authorize your address.</p>
         </div>
       )}
@@ -111,12 +81,12 @@ export function SignerManager({ flashLoanContract, currentAccount }: SignerManag
         <div className="owner-controls">
           <h3>Manage Authorized Signers</h3>
           <p style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', marginBottom: '1rem' }}>
-            Add Ethereum addresses that can execute flash loans
+            Accounts whose signature authorizes a flash loan
           </p>
 
           {!isAuthorized && (
             <button
-              onClick={handleAddSelf}
+              onClick={() => updateSigner('addSigner', currentAccount)}
               disabled={isLoading}
               className="add-self-button"
               style={{ marginBottom: '1rem' }}
@@ -135,11 +105,18 @@ export function SignerManager({ flashLoanContract, currentAccount }: SignerManag
               style={{ flex: 1 }}
             />
             <button
-              onClick={handleAddSigner}
+              onClick={() => updateSigner('addSigner', newSignerAddress)}
               disabled={isLoading || !newSignerAddress}
               className="add-button"
             >
-              {isLoading ? 'Adding...' : 'Add Signer'}
+              {isLoading ? 'Sending...' : 'Add'}
+            </button>
+            <button
+              onClick={() => updateSigner('removeSigner', newSignerAddress)}
+              disabled={isLoading || !newSignerAddress}
+              className="add-button remove-button"
+            >
+              Remove
             </button>
           </div>
 
@@ -153,11 +130,11 @@ export function SignerManager({ flashLoanContract, currentAccount }: SignerManag
 
       <style>{`
         .signer-manager {
-          background: var(--card-bg);
+          background: var(--bg-card);
           border-radius: 12px;
           padding: 1.5rem;
           margin-bottom: 1.5rem;
-          border: 1px solid var(--border-color);
+          border: 1px solid var(--border);
         }
 
         .status-badges {
@@ -218,21 +195,21 @@ export function SignerManager({ flashLoanContract, currentAccount }: SignerManag
 
         .add-signer-form input {
           padding: 0.75rem;
-          border: 1px solid var(--border-color);
+          border: 1px solid var(--border);
           border-radius: 8px;
-          background: var(--input-bg);
+          background: var(--bg-dark);
           color: var(--text-primary);
           font-size: 0.95rem;
         }
 
         .add-signer-form input:focus {
           outline: none;
-          border-color: var(--primary-color);
+          border-color: var(--primary);
         }
 
         .add-button, .add-self-button {
           padding: 0.75rem 1.25rem;
-          background: var(--primary-color);
+          background: var(--primary);
           color: white;
           border: none;
           border-radius: 8px;
@@ -242,9 +219,13 @@ export function SignerManager({ flashLoanContract, currentAccount }: SignerManag
           white-space: nowrap;
         }
 
+        .remove-button {
+          background: var(--error);
+        }
+
         .add-self-button {
           width: 100%;
-          background: var(--success-color);
+          background: var(--success);
         }
 
         .add-button:hover:not(:disabled), .add-self-button:hover:not(:disabled) {
@@ -261,7 +242,7 @@ export function SignerManager({ flashLoanContract, currentAccount }: SignerManag
           font-size: 0.9rem;
           padding: 0.75rem;
           border-radius: 6px;
-          background: var(--bg-secondary);
+          background: var(--bg-dark);
         }
       `}</style>
     </div>

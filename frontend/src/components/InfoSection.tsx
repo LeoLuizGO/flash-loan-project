@@ -12,13 +12,13 @@ export const InfoSection: React.FC = () => {
           <strong>AMM Arbitrage:</strong> Exploit price differences between two DEXs using the constant product formula (x * y = k).
         </li>
         <li>
-          <strong>Cryptographic Signature:</strong> ECDSA digital signature (EIP-191) authenticates and authorizes your flash loan requests.
+          <strong>Cryptographic Signature:</strong> An EIP-712 typed signature from an authorized signer covers the token, amount, minimum profit, nonce and deadline. Your wallet shows each field before you sign.
         </li>
         <li>
-          <strong>Replay Protection:</strong> Each signature includes a unique nonce that can only be used once, preventing replay attacks.
+          <strong>Replay Protection:</strong> Each signer can use a nonce only once, and the request expires after 10 minutes.
         </li>
         <li>
-          <strong>Slippage Protection:</strong> Set maximum acceptable price impact to protect against front-running and sandwich attacks.
+          <strong>Slippage Protection:</strong> The minimum profit is quoted before signing. If the price moves and the trade earns less than that, the transaction reverts.
         </li>
       </ul>
 

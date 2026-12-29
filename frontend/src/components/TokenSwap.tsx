@@ -1,6 +1,9 @@
 import { useState } from 'react';
 import { ethers } from 'ethers';
 import { DAI_ADDRESS, WETH_ADDRESS, SLIPPAGE_PRESETS } from '../utils/constants';
+import { applySlippage, quoteBuyWETH, quoteSellWETH } from '../utils/amm';
+import { describeError } from '../utils/errors';
+import { parseTokenAmount } from '../utils/formatters';
 import { DexInfo } from '../types';
 
 interface TokenSwapProps {
@@ -17,7 +20,6 @@ export function TokenSwap({ dexAContract, dexBContract, ammInfo, onSwapSuccess }
   const [customSlippage, setCustomSlippage] = useState('');
   const [selectedDex, setSelectedDex] = useState<'A' | 'B'>('A');
   const [isSwapping, setIsSwapping] = useState(false);
-  const [estimatedOutput, setEstimatedOutput] = useState('0');
 
   const toToken = fromToken === 'DAI' ? 'WETH' : 'DAI';
 
@@ -34,56 +36,15 @@ export function TokenSwap({ dexAContract, dexBContract, ammInfo, onSwapSuccess }
     }
   };
 
-  const calculateEstimatedOutput = (inputAmount?: string) => {
-    const amountToUse = inputAmount !== undefined ? inputAmount : amount;
-    
-    if (!ammInfo || !amountToUse || parseFloat(amountToUse) <= 0) {
-      setEstimatedOutput('0');
-      return;
-    }
-
-    const dex = selectedDex === 'A' ? ammInfo.dexA : ammInfo.dexB;
-    const amountIn = parseFloat(amountToUse);
-
-    console.log('=== Calculate Output Debug ===');
-    console.log('Amount in:', amountIn, fromToken);
-    console.log('Selected DEX:', selectedDex);
-
-    try {
-      if (fromToken === 'DAI') {
-        // DAI -> WETH
-        const daiReserve = Number(ethers.formatUnits(dex.daiBalance, 18));
-        const wethReserve = Number(ethers.formatUnits(dex.wethBalance, 18));
-        console.log('DAI Reserve:', daiReserve);
-        console.log('WETH Reserve:', wethReserve);
-        
-        const amountInWithFee = amountIn * 0.997; // 0.3% fee
-        const output = (wethReserve * amountInWithFee) / (daiReserve + amountInWithFee);
-        console.log('Calculated output:', output.toFixed(6), 'WETH');
-        setEstimatedOutput(output.toFixed(6));
-      } else {
-        // WETH -> DAI
-        const daiReserve = Number(ethers.formatUnits(dex.daiBalance, 18));
-        const wethReserve = Number(ethers.formatUnits(dex.wethBalance, 18));
-        console.log('DAI Reserve:', daiReserve);
-        console.log('WETH Reserve:', wethReserve);
-        
-        const amountInWithFee = amountIn * 0.997; // 0.3% fee
-        const output = (daiReserve * amountInWithFee) / (wethReserve + amountInWithFee);
-        console.log('Calculated output:', output.toFixed(2), 'DAI');
-        setEstimatedOutput(output.toFixed(2));
-      }
-    } catch (error) {
-      console.error('Error calculating output:', error);
-      setEstimatedOutput('0');
-    }
-    console.log('=============================');
-  };
-
-  const handleAmountChange = (value: string) => {
-    setAmount(value);
-    calculateEstimatedOutput(value); // Pass value directly instead of waiting for state update
-  };
+  const amountIn = parseTokenAmount(amount);
+  const selected = ammInfo && (selectedDex === 'A' ? ammInfo.dexA : ammInfo.dexB);
+  const estimatedOut =
+    selected && amountIn > BigInt(0)
+      ? fromToken === 'DAI'
+        ? quoteBuyWETH(selected, amountIn)
+        : quoteSellWETH(selected, amountIn)
+      : BigInt(0);
+  const estimatedOutput = Number(ethers.formatEther(estimatedOut)).toFixed(toToken === 'WETH' ? 6 : 2);
 
   const handleSwap = async () => {
     if (!amount || parseFloat(amount) <= 0) {
@@ -99,25 +60,9 @@ export function TokenSwap({ dexAContract, dexBContract, ammInfo, onSwapSuccess }
 
     setIsSwapping(true);
     try {
-      const amountIn = ethers.parseUnits(amount, 18);
-      const slippageFraction = slippage / 10000; // Convert bps to fraction
-      const estimatedOutNum = parseFloat(estimatedOutput);
-      const minAmountOut = ethers.parseUnits(
-        (estimatedOutNum * (1 - slippageFraction)).toFixed(18),
-        18
-      );
-
-      console.log('=== Swap Debug Info ===');
-      console.log('Amount in:', amount, fromToken);
-      console.log('Estimated output:', estimatedOutput, toToken);
-      console.log('Slippage:', slippage, 'bps =', (slippage / 100).toFixed(2), '%');
-      console.log('Slippage fraction:', slippageFraction);
-      console.log('Min amount out:', ethers.formatUnits(minAmountOut, 18), toToken);
-      console.log('====================');
-
-      let tx;
+      const minAmountOut = applySlippage(estimatedOut, slippage);
       const fromTokenAddress = fromToken === 'DAI' ? DAI_ADDRESS : WETH_ADDRESS;
-      
+
       // Approve tokens first
       const tokenContract = new ethers.Contract(
         fromTokenAddress,
@@ -125,27 +70,18 @@ export function TokenSwap({ dexAContract, dexBContract, ammInfo, onSwapSuccess }
         await dexContract.runner
       );
 
-      console.log(`Approving ${amount} ${fromToken} for DEX ${selectedDex}...`);
       const approveTx = await tokenContract.approve(await dexContract.getAddress(), amountIn);
       await approveTx.wait();
 
-      console.log(`Swapping ${amount} ${fromToken} for ${toToken} on DEX ${selectedDex}...`);
-      
-      if (fromToken === 'DAI') {
-        // Buy WETH with DAI
-        tx = await dexContract.buyWETH(amountIn, minAmountOut);
-      } else {
-        // Sell WETH for DAI
-        tx = await dexContract.sellWETH(amountIn, minAmountOut);
-      }
-
-      console.log('Transaction sent:', tx.hash);
+      const tx =
+        fromToken === 'DAI'
+          ? await dexContract.buyWETH(amountIn, minAmountOut)
+          : await dexContract.sellWETH(amountIn, minAmountOut);
       await tx.wait();
-      
-      alert(`✅ Successfully swapped ${amount} ${fromToken} for ~${estimatedOutput} ${toToken}!`);
+
+      alert(`Swapped ${amount} ${fromToken} for ~${estimatedOutput} ${toToken}!`);
       
       setAmount('');
-      setEstimatedOutput('0');
       
       if (onSwapSuccess) {
         onSwapSuccess();
@@ -153,16 +89,7 @@ export function TokenSwap({ dexAContract, dexBContract, ammInfo, onSwapSuccess }
     } catch (err: any) {
       console.error('Error swapping:', err);
       
-      let errorMsg = 'Unknown error';
-      if (err.message?.includes('Slippage too high')) {
-        errorMsg = 'Slippage too high - try increasing slippage tolerance';
-      } else if (err.message?.includes('insufficient allowance')) {
-        errorMsg = 'Token approval failed';
-      } else if (err.message) {
-        errorMsg = err.message;
-      }
-      
-      alert(`❌ Swap failed: ${errorMsg}`);
+      alert(`Swap failed: ${describeError(err, dexContract)}`);
     } finally {
       setIsSwapping(false);
     }
@@ -171,7 +98,6 @@ export function TokenSwap({ dexAContract, dexBContract, ammInfo, onSwapSuccess }
   const switchTokens = () => {
     setFromToken(fromToken === 'DAI' ? 'WETH' : 'DAI');
     setAmount('');
-    setEstimatedOutput('0');
   };
 
   const getExchangeRate = () => {
@@ -204,10 +130,7 @@ export function TokenSwap({ dexAContract, dexBContract, ammInfo, onSwapSuccess }
           <div className="dex-buttons">
             <button
               className={`dex-select-button ${selectedDex === 'A' ? 'active' : ''}`}
-              onClick={() => {
-                setSelectedDex('A');
-                setTimeout(() => calculateEstimatedOutput(), 50);
-              }}
+              onClick={() => setSelectedDex('A')}
               disabled={isSwapping}
             >
               DEX A
@@ -219,10 +142,7 @@ export function TokenSwap({ dexAContract, dexBContract, ammInfo, onSwapSuccess }
             </button>
             <button
               className={`dex-select-button ${selectedDex === 'B' ? 'active' : ''}`}
-              onClick={() => {
-                setSelectedDex('B');
-                setTimeout(() => calculateEstimatedOutput(), 50);
-              }}
+              onClick={() => setSelectedDex('B')}
               disabled={isSwapping}
             >
               DEX B
@@ -242,7 +162,7 @@ export function TokenSwap({ dexAContract, dexBContract, ammInfo, onSwapSuccess }
             <input
               type="number"
               value={amount}
-              onChange={(e) => handleAmountChange(e.target.value)}
+              onChange={(e) => setAmount(e.target.value)}
               placeholder="0.0"
               disabled={isSwapping}
               step="0.01"

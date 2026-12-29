@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { ethers } from 'ethers';
-import FlashLoanABI from '../contracts/FlashLoan.json';
+import FlashLoanABI from '../contracts/FlashLoanAMM.json';
 import DexAMMABI from '../contracts/DexAMM.json';
 import { FLASH_LOAN_ADDRESS } from '../utils/constants';
 import { AMMInfo, DexInfo } from '../types';
@@ -31,8 +31,6 @@ export function useContracts(signer: ethers.Signer | null, provider: ethers.Brow
           FlashLoanABI,
           signer
         );
-        setFlashLoanContract(flashLoan);
-
         // Get DEX addresses from FlashLoan contract
         const dexA = await flashLoan.dexA();
         const dexB = await flashLoan.dexB();
@@ -46,9 +44,10 @@ export function useContracts(signer: ethers.Signer | null, provider: ethers.Brow
 
         setDexAContract(dexAInstance);
         setDexBContract(dexBInstance);
+        setFlashLoanContract(flashLoan);
       } catch (err: any) {
         console.error('Error initializing contracts:', err);
-        setError(err.message || 'Failed to initialize contracts');
+        setError('Contracts not found on this network. Run "npm run setup", restart the frontend and check that the wallet is on localhost:8545.');
       }
     };
 

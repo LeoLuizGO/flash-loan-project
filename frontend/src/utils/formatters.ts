@@ -15,7 +15,7 @@ export function formatTokenAmount(amount: bigint, decimals: number = 18, display
   const num = parseFloat(formatted);
 
   if (num === 0) return '0';
-  if (num < 0.0001) return '< 0.0001';
+  if (Math.abs(num) < 0.0001) return '< 0.0001';
 
   return num.toLocaleString('en-US', {
     minimumFractionDigits: 0,
@@ -70,7 +70,7 @@ export function parseTokenAmount(amount: string, decimals: number = 18): bigint 
 
 export function formatTimestamp(timestamp: number): string {
   const date = new Date(timestamp);
-  return date.toLocaleString('pt-BR', {
+  return date.toLocaleString('en-GB', {
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ethers } from 'ethers';
-import { DAI_ADDRESS, WETH_ADDRESS } from '../utils/constants';
+import { DAI_ADDRESS, WETH_ADDRESS, tokenSymbol } from '../utils/constants';
+import { describeError } from '../utils/errors';
 
 interface WithdrawButtonProps {
   flashLoanContract: ethers.Contract | null;
@@ -46,13 +47,8 @@ export function WithdrawButton({ flashLoanContract, onWithdrawSuccess }: Withdra
     setIsWithdrawing(true);
     try {
       const tx = await flashLoanContract.withdraw(selectedToken);
-      console.log('Withdraw transaction sent:', tx.hash);
-
       await tx.wait();
-      console.log('Withdraw successful!');
-      
-      const tokenSymbol = selectedToken === DAI_ADDRESS ? 'DAI' : 'WETH';
-      alert(`✅ Successfully withdrawn ${balance} ${tokenSymbol}!\n\nCheck your wallet balances above or run:\nnpx hardhat run scripts/check-balances.cjs --network localhost`);
+      alert(`Withdrawn ${parseFloat(balance).toFixed(6)} ${tokenSymbol(selectedToken)} to your wallet.`);
       
       // Refresh balance
       await fetchBalance();
@@ -63,14 +59,7 @@ export function WithdrawButton({ flashLoanContract, onWithdrawSuccess }: Withdra
     } catch (err: any) {
       console.error('Error withdrawing:', err);
       
-      let errorMsg = 'Unknown error';
-      if (err.message?.includes('Only the contract owner')) {
-        errorMsg = 'Only the contract owner can withdraw funds';
-      } else if (err.message) {
-        errorMsg = err.message;
-      }
-      
-      alert(`Withdrawal failed: ${errorMsg}`);
+      alert(`Withdrawal failed: ${describeError(err, flashLoanContract)}`);
     } finally {
       setIsWithdrawing(false);
     }
@@ -115,7 +104,7 @@ export function WithdrawButton({ flashLoanContract, onWithdrawSuccess }: Withdra
             <div className="balance-info">
               <span className="balance-label">Contract Balance:</span>
               <span className="balance-amount">
-                {parseFloat(balance).toFixed(6)} {selectedToken === DAI_ADDRESS ? 'DAI' : 'WETH'}
+                {parseFloat(balance).toFixed(6)} {tokenSymbol(selectedToken)}
               </span>
             </div>
           )}
@@ -136,13 +125,12 @@ export function WithdrawButton({ flashLoanContract, onWithdrawSuccess }: Withdra
           )}
         </button>
 
-        {/* <div className="withdraw-warning">
+        <div className="withdraw-warning">
           Only the contract owner can withdraw funds
-        </div> */}
+        </div>
 
         <div className="withdraw-info">
-          <strong>Forked Network Note:</strong> After withdrawal, your tokens will appear in the "Your Wallet Balances" section above. 
-          MetaMask cannot display mainnet tokens on localhost networks.
+          After the withdrawal, the tokens show up under "Your Wallet Balances" above.
         </div>
       </div>
     </div>
